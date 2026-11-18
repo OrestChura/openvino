@@ -225,8 +225,25 @@ namespace ov {
 namespace npuw {
 
 namespace {
-ov::AnyMap make_submodel_import_config(const std::string& device, const ::intel_npu::Config& cfg) {
-    ov::AnyMap import_config;
+ov::AnyMap get_properties_for_device(const std::shared_ptr<const ov::IPlugin>& plugin,
+                                     const std::string& device,
+                                     const ov::AnyMap& properties) {
+    auto device_properties = plugin->get_core()->get_supported_property(device, properties);
+    if (ov::npuw::util::starts_with(device, "NPU")) {
+        for (const auto& property : properties) {
+            if (ov::npuw::util::starts_with(property.first, "NPU")) {
+                device_properties[property.first] = property.second;
+            }
+        }
+    }
+    return device_properties;
+}
+
+ov::AnyMap make_submodel_import_config(const std::shared_ptr<const ov::IPlugin>& plugin,
+                                       const std::string& device,
+                                       const ::intel_npu::Config& cfg,
+                                       const ov::AnyMap& properties) {
+    auto import_config = get_properties_for_device(plugin, device, properties);
     if (ov::npuw::util::starts_with(device, "NPU") && cfg.get<::intel_npu::NPUW_UNFOLD_IREQS>()) {
         import_config["NPU_RUN_INFERENCES_SEQUENTIALLY"] = "YES";
     }
@@ -236,22 +253,12 @@ ov::AnyMap make_submodel_import_config(const std::string& device, const ::intel_
 ov::npuw::DeviceProperties get_properties_per_device(const std::shared_ptr<const ov::IPlugin>& plugin,
                                                      const std::string& device_priorities,
                                                      const ov::AnyMap& properties) {
-    auto core = plugin->get_core();
     auto device_names = ov::DeviceIDParser::get_hetero_devices(device_priorities);
     DeviceProperties device_properties;
     for (const auto& device_name : device_names) {
         auto properties_it = device_properties.find(device_name);
         if (device_properties.end() == properties_it) {
-            device_properties[device_name] = core->get_supported_property(device_name, properties);
-
-            // Do extra handling for the private NPU options
-            if (ov::npuw::util::starts_with(device_name, "NPU")) {
-                for (auto&& opt : properties) {
-                    if (ov::npuw::util::starts_with(opt.first, "NPU")) {
-                        device_properties[device_name][opt.first] = opt.second;
-                    }
-                }
-            }  // if(NPU)
+            device_properties[device_name] = get_properties_for_device(plugin, device_name, properties);
         }
     }
     return device_properties;
@@ -399,6 +406,9 @@ std::shared_ptr<ov::npuw::ICompiledModel> ov::npuw::ICompiledModel::import_model
     if (orc_header.has_value()) {
         if (orc_header->schema_uuid == ov::npuw::orc::schema_npuw::NPUW_ORC_GQA_SCHEMA) {
             return ov::npuw::GQACompiledModel::import_model(stream, plugin, properties);
+        }
+        if (orc_header->schema_uuid == ov::npuw::orc::schema_npuw::NPUW_ORC_KOKORO_SCHEMA) {
+            return ov::npuw::KokoroCompiledModel::import_model(stream, plugin, properties);
         }
         if (orc_header->schema_uuid == ov::npuw::orc::schema_npuw::NPUW_ORC_PARTITIONED_SCHEMA) {
             return ov::npuw::CompiledModel::import_model(stream, plugin, properties);
@@ -1657,7 +1667,7 @@ std::shared_ptr<ov::npuw::CompiledModel> ov::npuw::CompiledModel::deserialize_or
                 return compiled->m_dev_list.at(device_index);
             },
             [&](const std::string& device) {
-                return make_submodel_import_config(device, compiled->m_cfg);
+                return make_submodel_import_config(plugin, device, compiled->m_cfg, compiled->m_non_npuw_props);
             });
         submodel.serialize(child_stream, compiled->m_import_weights_ctx, std::nullopt, &submodel_ctx);
         child.expect_end();
