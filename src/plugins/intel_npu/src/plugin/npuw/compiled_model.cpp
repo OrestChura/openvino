@@ -1577,6 +1577,16 @@ std::shared_ptr<ov::npuw::CompiledModel> ov::npuw::CompiledModel::deserialize_or
     const ov::AnyMap& properties,
     bool require_weights_bank,
     const std::function<std::string(const std::string&)>& decrypt) {
+    return deserialize_orc_container(stream, plugin, properties, require_weights_bank, decrypt, nullptr);
+}
+
+std::shared_ptr<ov::npuw::CompiledModel> ov::npuw::CompiledModel::deserialize_orc_container(
+    std::istream& stream,
+    const std::shared_ptr<const ov::IPlugin>& plugin,
+    const ov::AnyMap& properties,
+    bool require_weights_bank,
+    const std::function<std::string(const std::string&)>& decrypt,
+    const std::shared_ptr<weights::Bank>& shared_weights_bank) {
     ov::npuw::orc::ScopedReadSection root(stream);
     if (root.header().type != kOrcType || root.header().version > kOrcVersion ||
         ov::npuw::orc::has_flag(root.header().flags, ov::npuw::orc::SectionFlag::LEAF)) {
@@ -1673,6 +1683,23 @@ std::shared_ptr<ov::npuw::CompiledModel> ov::npuw::CompiledModel::deserialize_or
         child.expect_end();
     };
 
+    auto restore_weights_bank = [&](const std::shared_ptr<weights::Bank>& weights_bank) {
+        compiled->m_weights_bank = weights_bank;
+        if (is_weightless) {
+            compiled->finalize_weights_bank();
+        } else {
+            compiled->reconstruct_closure();
+        }
+        have_weights = true;
+    };
+    auto restore_shared_weights_bank = [&]() {
+        if (!shared_weights_bank) {
+            return false;
+        }
+        restore_weights_bank(shared_weights_bank);
+        return true;
+    };
+
     auto consume_weights_bank = [&](std::istream& child_source) {
         ov::npuw::orc::ScopedReadSection child(child_source);
         if (child.header().type != weights::Bank::kOrcType) {
@@ -1685,6 +1712,12 @@ std::shared_ptr<ov::npuw::CompiledModel> ov::npuw::CompiledModel::deserialize_or
         auto child_stream = ov::npuw::s11n::Stream::reader(child_source);
         std::string bank_name;
         child_stream & bank_name;
+        if (shared_weights_bank && shared_weights_bank->get_name() == bank_name) {
+            child.read_remaining_blob();
+            child.expect_end();
+            restore_weights_bank(shared_weights_bank);
+            return;
+        }
         compiled->m_weights_bank = ov::npuw::weights::bank(bank_name, compiled->get_plugin()->get_core(), "");
         if (is_weightless) {
             child.expect_end();
@@ -1709,8 +1742,14 @@ std::shared_ptr<ov::npuw::CompiledModel> ov::npuw::CompiledModel::deserialize_or
         if (require_weights_bank) {
             if (decrypted_stream.peek() == std::char_traits<char>::eof()) {
                 OPENVINO_THROW("Missing ORC weights bank container");
+            } else {
+                consume_weights_bank(decrypted_stream);
             }
-            consume_weights_bank(decrypted_stream);
+        } else if (shared_weights_bank) {
+            if (decrypted_stream.peek() != std::char_traits<char>::eof()) {
+                OPENVINO_THROW("Unexpected ORC child after CompiledModelDesc containers");
+            }
+            restore_shared_weights_bank();
         }
     } else {
         while (!root.done() && peek_child_header(stream).type == CompiledModelDesc::kOrcType) {
@@ -1719,8 +1758,14 @@ std::shared_ptr<ov::npuw::CompiledModel> ov::npuw::CompiledModel::deserialize_or
         if (require_weights_bank) {
             if (root.done()) {
                 OPENVINO_THROW("Missing ORC weights bank container");
+            } else {
+                consume_weights_bank(stream);
             }
-            consume_weights_bank(stream);
+        } else if (shared_weights_bank) {
+            if (!root.done()) {
+                OPENVINO_THROW("Unexpected ORC child after CompiledModelDesc containers");
+            }
+            restore_shared_weights_bank();
         } else if (!root.done()) {
             OPENVINO_THROW("Unexpected ORC child after CompiledModelDesc containers");
         }

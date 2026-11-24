@@ -43,7 +43,8 @@ protected:
 
     ov::CompiledModel compile(ov::CacheMode mode = ov::CacheMode::OPTIMIZE_SPEED,
                               bool encrypted = false,
-                              bool weights_as_inputs = false) {
+                              bool weights_as_inputs = false,
+                              const std::string& weights_bank = {}) {
         ov::AnyMap properties = {{"NPU_USE_NPUW", "YES"},
                                  {"NPUW_KOKORO", "YES"},
                                  {"NPUW_DEVICES", "CPU"},
@@ -54,6 +55,9 @@ protected:
                                  {ov::cache_mode.name(), mode}};
         if (encrypted) {
             properties[ov::cache_encryption_callbacks.name()] = callbacks();
+        }
+        if (!weights_bank.empty()) {
+            properties["NPUW_WEIGHTS_BANK"] = weights_bank;
         }
         return m_core.compile_model(m_model, "NPU", properties);
     }
@@ -110,8 +114,9 @@ void write_kokoro_meta(std::ostream& stream,
                        const ::intel_npu::Config& config) {
     ov::npuw::orc::with_leaf_section(stream, ov::npuw::orc::META_SECTION_TYPE, 0u, [&] {
         auto writer = ov::npuw::orc::Stream::writer(stream);
+        constexpr bool shared_weights_bank = false;
         writer & model->get_friendly_name() & model->inputs() & model->outputs() &
-            const_cast<::intel_npu::Config&>(config);
+            const_cast<::intel_npu::Config&>(config) & shared_weights_bank;
     });
 }
 
@@ -192,6 +197,39 @@ INSTANTIATE_TEST_SUITE_P(CacheModes,
                                                                                             : "WeightsPath";
                              return name + (encrypted ? "Encrypted" : "Plain");
                          }));
+
+TEST_F(KokoroImportExportTest, ImportsEmbeddedModelWithSharedWeightsBank) {
+    std::stringstream blob;
+    std::vector<float> expected;
+    {
+        auto compiled = compile(ov::CacheMode::OPTIMIZE_SPEED, false, false, m_xml + "-shared-bank");
+        auto request = compiled.create_infer_request();
+        expected = infer(request, 0.75f);
+        compiled.export_model(blob);
+    }
+
+    auto serialized = blob.str();
+    std::stringstream parser(serialized);
+    const auto root = ov::npuw::orc::read_file(parser);
+    ASSERT_EQ(root.children.size(), 3u);
+    const auto& model_a = root.children[1];
+    const auto& model_b = root.children[2];
+    ASSERT_FALSE(model_a.children.empty());
+    ASSERT_FALSE(model_b.children.empty());
+    const auto model_a_bank = std::find_if(model_a.children.begin(), model_a.children.end(), [](const auto& child) {
+        return child.type == ov::npuw::weights::Bank::kOrcType;
+    });
+    const auto model_b_bank = std::find_if(model_b.children.begin(), model_b.children.end(), [](const auto& child) {
+        return child.type == ov::npuw::weights::Bank::kOrcType;
+    });
+    ASSERT_NE(model_a_bank, model_a.children.end());
+    EXPECT_EQ(model_b_bank, model_b.children.end());
+
+    blob.seekg(0);
+    auto imported = m_core.import_model(blob, "NPU");
+    auto request = imported.create_infer_request();
+    EXPECT_EQ(infer(request, 0.75f), expected);
+}
 
 TEST_F(KokoroImportExportTest, RejectsWeightlessImportWithoutWeights) {
     auto compiled = compile(ov::CacheMode::OPTIMIZE_SIZE, false, true);

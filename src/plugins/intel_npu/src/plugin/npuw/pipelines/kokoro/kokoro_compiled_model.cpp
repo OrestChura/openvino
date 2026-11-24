@@ -136,17 +136,19 @@ ov::npuw::KokoroCompiledModel::KokoroCompiledModel(const std::shared_ptr<ov::Mod
 
 void ov::npuw::KokoroCompiledModel::export_model(std::ostream& stream) const {
     LOG_DEBUG("Exporting KokoroCompiledModel");
+    const auto shared_weights_bank =
+        m_model_a_compiled->get_weights_bank()->get_name() == m_model_b_compiled->get_weights_bank()->get_name();
     ov::npuw::orc::write_file_header(stream, ov::npuw::orc::schema_npuw::NPUW_ORC_KOKORO_SCHEMA);
     ov::npuw::orc::with_section(stream, kOrcType, kOrcVersion, 0u, [&] {
         ov::npuw::orc::with_leaf_section(stream, ov::npuw::orc::META_SECTION_TYPE, 0u, [&] {
             auto meta_stream = ov::npuw::orc::Stream::writer(stream);
-            meta_stream & m_name& inputs() & outputs() & m_cfg;
+            meta_stream & m_name& inputs() & outputs() & m_cfg & shared_weights_bank;
         });
         m_model_a_compiled->serialize_orc_container(stream,
                                                     /* include_weights_bank = */ true,
                                                     get_encrypt_callback(m_model_a_compiled->non_npuw_props()));
         m_model_b_compiled->serialize_orc_container(stream,
-                                                    /* include_weights_bank = */ true,
+                                                    /* include_weights_bank = */ !shared_weights_bank,
                                                     get_encrypt_callback(m_model_b_compiled->non_npuw_props()));
     });
 }
@@ -192,6 +194,10 @@ std::shared_ptr<ov::npuw::KokoroCompiledModel> ov::npuw::KokoroCompiledModel::im
     auto model = std::make_shared<ov::Model>(ov::as_output_vector(results), parameters, name);
     auto compiled = std::shared_ptr<KokoroCompiledModel>(new KokoroCompiledModel(model, plugin));
     meta_stream & compiled->m_cfg;
+    bool shared_weights_bank = false;
+    if (root.header().version >= 1u) {
+        meta_stream & shared_weights_bank;
+    }
     OPENVINO_ASSERT(meta_stream.remaining() == 0, "Unexpected remaining bytes in KokoroCompiledModel META section");
     meta.expect_end();
     compiled->m_kokoro_cfg.block_size = compiled->m_cfg.get<::intel_npu::NPUW_KOKORO_BLOCK_SIZE>();
@@ -224,7 +230,12 @@ std::shared_ptr<ov::npuw::KokoroCompiledModel> ov::npuw::KokoroCompiledModel::im
         ov::npuw::CompiledModel::deserialize_orc_container(stream, plugin, properties, true, {});
     validate_child_size("model B");
     compiled->m_model_b_compiled =
-        ov::npuw::CompiledModel::deserialize_orc_container(stream, plugin, properties, true, {});
+        ov::npuw::CompiledModel::deserialize_orc_container(stream,
+                                                           plugin,
+                                                           properties,
+                                                           /* require_weights_bank = */ !shared_weights_bank,
+                                                           {},
+                                                           compiled->m_model_a_compiled->get_weights_bank());
     root.expect_end();
     return compiled;
 }

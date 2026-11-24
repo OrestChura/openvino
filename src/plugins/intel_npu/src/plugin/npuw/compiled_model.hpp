@@ -184,6 +184,13 @@ private:
         const ov::AnyMap& properties,
         bool require_weights_bank,
         const std::function<std::string(const std::string&)>& decrypt);
+    static std::shared_ptr<CompiledModel> deserialize_orc_container(
+        std::istream& stream,
+        const std::shared_ptr<const ov::IPlugin>& plugin,
+        const ov::AnyMap& properties,
+        bool require_weights_bank,
+        const std::function<std::string(const std::string&)>& decrypt,
+        const std::shared_ptr<weights::Bank>& shared_weights_bank);
     void serialize_orc_container(std::ostream& stream,
                                  bool include_weights_bank,
                                  const std::function<std::string(const std::string&)>& encrypt,
