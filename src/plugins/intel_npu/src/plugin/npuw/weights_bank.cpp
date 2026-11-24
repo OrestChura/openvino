@@ -5,6 +5,7 @@
 #include "weights_bank.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 
 #include "logging.hpp"
@@ -290,6 +291,7 @@ void ov::npuw::orc::serialize(Stream& stream, ov::npuw::weights::Bank& var) {
         LOG_INFO("Deserializing weights bank...");
         LOG_BLOCK();
 
+        Bank restored(var.m_core, var.m_alloc_device, var.m_bank_name);
         std::size_t bank_size = 0;
         stream & bank_size;
 
@@ -301,9 +303,60 @@ void ov::npuw::orc::serialize(Stream& stream, ov::npuw::weights::Bank& var) {
             for (std::size_t j = 0; j < storage_size; ++j) {
                 int64_t uid = -1;
                 stream & uid;
-                var.read_and_add_tensor(stream, uid, device);
+                restored.read_and_add_tensor(stream, uid, device);
             }
         }
+
+        std::unique_lock guard(var.m_mutex);
+        auto find_stored = [&](int64_t uid) {
+            return std::find_if(var.m_device_banks.begin(), var.m_device_banks.end(), [&](const auto& device_bank) {
+                return device_bank.second.storage.count(uid) == 1;
+            });
+        };
+        auto serves_device = [](const std::string& stored_device, const std::string& requested_device) {
+            return stored_device == requested_device ||
+                   (stored_device == "NPU" && ov::npuw::util::starts_with(requested_device, "NPU.")) ||
+                   (requested_device == "NPU" && ov::npuw::util::starts_with(stored_device, "NPU."));
+        };
+        auto tensors_equal = [](const ov::Tensor& lhs, const ov::Tensor& rhs) {
+            if (static_cast<bool>(lhs) != static_cast<bool>(rhs)) {
+                return false;
+            }
+            if (!lhs) {
+                return true;
+            }
+            if (lhs.get_element_type() != rhs.get_element_type() || lhs.get_shape() != rhs.get_shape() ||
+                lhs.get_byte_size() != rhs.get_byte_size()) {
+                return false;
+            }
+            ov::Tensor lhs_host(lhs.get_element_type(), lhs.get_shape());
+            ov::Tensor rhs_host(rhs.get_element_type(), rhs.get_shape());
+            lhs.copy_to(lhs_host);
+            rhs.copy_to(rhs_host);
+            return std::memcmp(lhs_host.data(), rhs_host.data(), lhs_host.get_byte_size()) == 0;
+        };
+
+        for (const auto& device_bank : restored.m_device_banks) {
+            for (const auto& stored : device_bank.second.storage) {
+                const auto existing = find_stored(stored.first);
+                if (existing == var.m_device_banks.end()) {
+                    continue;
+                }
+                NPUW_ASSERT(serves_device(existing->first, device_bank.first) &&
+                            tensors_equal(existing->second.storage.at(stored.first).tensor, stored.second.tensor) &&
+                            "Malformed blob: duplicate weights bank uid");
+            }
+        }
+
+        for (auto& device_bank : restored.m_device_banks) {
+            auto& destination = var.m_device_banks[device_bank.first];
+            for (auto& stored : device_bank.second.storage) {
+                if (find_stored(stored.first) == var.m_device_banks.end()) {
+                    destination.storage.emplace(stored.first, std::move(stored.second));
+                }
+            }
+        }
+        var.uid_count = std::max(var.uid_count, restored.uid_count);
 
         LOG_INFO("DONE.");
     }

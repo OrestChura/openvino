@@ -198,15 +198,12 @@ INSTANTIATE_TEST_SUITE_P(CacheModes,
                              return name + (encrypted ? "Encrypted" : "Plain");
                          }));
 
-TEST_F(KokoroImportExportTest, ImportsEmbeddedModelWithSharedWeightsBank) {
+TEST_F(KokoroImportExportTest, RepeatedlyImportsEmbeddedModelWithLiveSharedWeightsBank) {
     std::stringstream blob;
-    std::vector<float> expected;
-    {
-        auto compiled = compile(ov::CacheMode::OPTIMIZE_SPEED, false, false, m_xml + "-shared-bank");
-        auto request = compiled.create_infer_request();
-        expected = infer(request, 0.75f);
-        compiled.export_model(blob);
-    }
+    auto compiled = compile(ov::CacheMode::OPTIMIZE_SPEED, false, false, m_xml + "-shared-bank");
+    auto request = compiled.create_infer_request();
+    const auto expected = infer(request, 0.75f);
+    compiled.export_model(blob);
 
     auto serialized = blob.str();
     std::stringstream parser(serialized);
@@ -226,9 +223,14 @@ TEST_F(KokoroImportExportTest, ImportsEmbeddedModelWithSharedWeightsBank) {
     EXPECT_EQ(model_b_bank, model_b.children.end());
 
     blob.seekg(0);
-    auto imported = m_core.import_model(blob, "NPU");
-    auto request = imported.create_infer_request();
-    EXPECT_EQ(infer(request, 0.75f), expected);
+    auto first_imported = m_core.import_model(blob, "NPU");
+    auto first_request = first_imported.create_infer_request();
+    EXPECT_EQ(infer(first_request, 0.75f), expected);
+
+    blob.seekg(0);
+    auto second_imported = m_core.import_model(blob, "NPU");
+    auto second_request = second_imported.create_infer_request();
+    EXPECT_EQ(infer(second_request, 0.75f), expected);
 }
 
 TEST_F(KokoroImportExportTest, RejectsWeightlessImportWithoutWeights) {
