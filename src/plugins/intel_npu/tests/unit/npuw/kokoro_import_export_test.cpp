@@ -245,6 +245,31 @@ TEST_F(KokoroImportExportTest, RejectsEncryptedImportWithoutDecryptCallback) {
     EXPECT_THROW(m_core.import_model(blob, "NPU"), ov::Exception);
 }
 
+TEST_F(KokoroImportExportTest, KeepsEncryptionWhenReexportingImportedModel) {
+    std::stringstream blob;
+    {
+        auto compiled = compile(ov::CacheMode::OPTIMIZE_SPEED, true);
+        compiled.export_model(blob);
+    }
+
+    const ov::AnyMap properties = {{ov::cache_encryption_callbacks.name(), callbacks()}};
+    std::stringstream reexported;
+    {
+        ov::CompiledModel imported;
+        ASSERT_NO_THROW(imported = m_core.import_model(blob, "NPU", properties));
+        imported.export_model(reexported);
+    }
+
+    const auto reexported_bytes = reexported.str();
+    std::stringstream parser(reexported_bytes);
+    const auto root = ov::npuw::orc::read_file(parser);
+    ASSERT_EQ(root.children.size(), 3u);
+    EXPECT_TRUE(ov::npuw::orc::has_flag(root.children[1].flags, ov::npuw::orc::SectionFlag::ENCRYPTED));
+    EXPECT_TRUE(ov::npuw::orc::has_flag(root.children[2].flags, ov::npuw::orc::SectionFlag::ENCRYPTED));
+    std::stringstream without_callback(reexported_bytes);
+    EXPECT_THROW(m_core.import_model(without_callback, "NPU"), ov::Exception);
+}
+
 TEST_F(KokoroImportExportTest, RejectsTruncatedSecondModel) {
     auto compiled = compile();
     std::stringstream blob;

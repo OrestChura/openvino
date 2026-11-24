@@ -1779,6 +1779,9 @@ std::shared_ptr<ov::npuw::CompiledModel> ov::npuw::CompiledModel::deserialize_or
     validate_submodels(compiled->m_compiled_submodels);
     validate_import_routing_tables(compiled);
 
+    if (const auto callbacks = properties.find(ov::cache_encryption_callbacks.name()); callbacks != properties.end()) {
+        compiled->m_non_npuw_props[callbacks->first] = callbacks->second;
+    }
     compiled->implement_properties();
     return compiled;
 }
