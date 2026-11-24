@@ -235,7 +235,9 @@ std::shared_ptr<ov::npuw::KokoroCompiledModel> ov::npuw::KokoroCompiledModel::im
                                                            properties,
                                                            /* require_weights_bank = */ !shared_weights_bank,
                                                            {},
-                                                           compiled->m_model_a_compiled->get_weights_bank());
+                                                           shared_weights_bank
+                                                               ? compiled->m_model_a_compiled->get_weights_bank()
+                                                               : nullptr);
     root.expect_end();
     return compiled;
 }

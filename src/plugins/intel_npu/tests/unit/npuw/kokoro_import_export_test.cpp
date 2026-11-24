@@ -233,6 +233,56 @@ TEST_F(KokoroImportExportTest, RepeatedlyImportsEmbeddedModelWithLiveSharedWeigh
     EXPECT_EQ(infer(second_request, 0.75f), expected);
 }
 
+TEST_F(KokoroImportExportTest, RejectsConflictingIndependentBankWithSameNameAsModelA) {
+    std::stringstream blob;
+    auto compiled = compile();
+    compiled.export_model(blob);
+
+    std::stringstream parser(blob.str());
+    auto root = ov::npuw::orc::read_file(parser);
+    ASSERT_EQ(root.children.size(), 3u);
+
+    const auto find_bank = [](ov::npuw::orc::Section& child) {
+        return std::find_if(child.children.begin(), child.children.end(), [](const auto& section) {
+            return section.type == ov::npuw::weights::Bank::kOrcType;
+        });
+    };
+    auto model_a_bank = find_bank(root.children[1]);
+    auto model_b_bank = find_bank(root.children[2]);
+    ASSERT_NE(model_a_bank, root.children[1].children.end());
+    ASSERT_NE(model_b_bank, root.children[2].children.end());
+
+    const auto read_bank_name = [](const ov::npuw::orc::Section& bank) {
+        auto stream = ov::npuw::orc::Stream::memory_reader(bank.payload.data(), bank.payload.size());
+        std::string name;
+        stream & name;
+        return name;
+    };
+    const auto model_a_name = read_bank_name(*model_a_bank);
+    const auto replace_bank = [](ov::npuw::orc::Section& bank, const std::string& name, const float value) {
+        std::stringstream payload(std::ios::in | std::ios::out | std::ios::binary);
+        auto writer = ov::npuw::orc::Stream::writer(payload);
+        auto bank_name = name;
+        std::size_t count = 1u;
+        std::string device = "CPU";
+        std::int64_t uid = 0;
+        ov::Tensor tensor(ov::element::f32, {1});
+        tensor.data<float>()[0] = value;
+        writer & bank_name & count & device & count & uid;
+        ov::npuw::orc::transfer_tensor(writer, tensor);
+
+        const auto bytes = payload.str();
+        bank.payload.resize(bytes.size());
+        std::memcpy(bank.payload.data(), bytes.data(), bytes.size());
+    };
+    replace_bank(*model_a_bank, model_a_name, 1.0f);
+    replace_bank(*model_b_bank, model_a_name, 2.0f);
+
+    std::stringstream malformed;
+    ov::npuw::orc::write_file(malformed, root, ov::npuw::orc::schema_npuw::NPUW_ORC_KOKORO_SCHEMA);
+    EXPECT_THROW(m_core.import_model(malformed, "NPU"), ov::Exception);
+}
+
 TEST_F(KokoroImportExportTest, RejectsWeightlessImportWithoutWeights) {
     auto compiled = compile(ov::CacheMode::OPTIMIZE_SIZE, false, true);
     std::stringstream blob;
